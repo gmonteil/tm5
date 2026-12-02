@@ -77,32 +77,7 @@ def set_outname(optionsORdir : Union[str, argparse.Namespace], aname : str, only
     return outname
 
 
-#-- MVO-TODO::should not be hard-coded like this!!!
-#             but for now stick safe with what we have on COSMOS
-#
-pathtable_gns1x1 = SimpleNamespace(
-    footprint_dir = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/runs_footprint_with-chemistry/fitic-footprint-ifort-slurm_simustart-20201001'),
-    footprint_path = 'footprints_gns100x100_20201001--%Y%m%d',
-    #--> now using full reference simulation from Oct 1, 2020 to Dec 31, 2021
-    tm5_fwd_path = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/runs_fitic-forward_with-chemistry/fitic-simu-default_gns-obs_20201001--20220101'),
-)
-pathtable_glb6x4 = SimpleNamespace(
-    footprint_dir = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/runs_footprint_with-chemistry/glb6x4-footprint-ifort-slurm_simustart-20201001'),
-    footprint_path = 'footprints_glb600x400_20201001--%Y%m%d',
-    tm5_fwd_path = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/runs_fitic-forward_with-chemistry/glb6x4-simu-default_flask-obs_20201001-20220101'),
-)
-
-#    footprint_dir = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/testruns_without-chemistry'),
-pathtable_gns1x1_test_without_chemistry = SimpleNamespace(
-    footprint_dir = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/testruns_without-chemistry.v2/footprints_gns100x100_20201001--20211231'),
-    footprint_path = 'footprints_gns100x100_20201001--%Y%m%d',
-    #--> now using full reference simulation from Oct 1, 2020 to Dec 31, 2021
-    tm5_fwd_path = Path('/lunarc/nobackup/projects/ghg_inv/michael/TM5/expdir/testruns_without-chemistry/fitic-simu-default_20201001--20220101_gfortran'),
-)
-
-
-
-def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None: 
+def subcmd_prepare_obsjacobian_from_pickle(args : ArgumentNamespace) -> None: 
     """
     """
     complevel = args.__dict__.get('complevel',4)
@@ -872,7 +847,7 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
     logger.info(msg)
 
 
-def subcmd_prepare_obsjacobian_nopickle(args : ArgumentNamespace) -> None: 
+def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None: 
     """
     """
     #
@@ -2349,6 +2324,8 @@ def subcmd_tm5fwd_comparison(args):
     #-- prefer interactive html output
     #
     outname = f"{desc1}--vs--{desc2}.html"
+    if args.outname!=None:
+        outname = args.outname
     if args.outdir!=None:
         outname = args.outdir / outname
         outname.parent.mkdir(parents=True, exist_ok=True)
@@ -2378,9 +2355,9 @@ subparsers = parser.add_subparsers( title='Available Subcommands',
                                     help='')
 
 #
-#--       prepare_obsjacobian
+#--       prepare_obsjacobian_from_pickle
 #
-sparser = subparsers.add_parser('prepare_obsjacobian',
+sparser = subparsers.add_parser('prepare_obsjacobian_from_pickle',
                                 help="""preparation of NetCDF file providing an observational Jacobian and further inputs required for FIT-IC inversion system.""")
 sparser.add_argument('pickle_filepath',
                     type=Path,
@@ -2406,9 +2383,9 @@ sparser.add_argument('--outdir',
                      help="""destination directory for all generated outputs.""")
 
 #
-#--       prepare_obsjacobian_nopickle
+#--       prepare_obsjacobian
 #
-sparser = subparsers.add_parser('prepare_obsjacobian_nopickle',
+sparser = subparsers.add_parser('prepare_obsjacobian',
                                 help="""preparation of NetCDF file providing an observational Jacobian and further inputs required for FIT-IC inversion system.""")
 sparser.add_argument('ojac_config',
                      help="""configuration with paths for footprints, forward-runs, ...""")
@@ -2539,11 +2516,11 @@ def main(args):
 
     ts = Timestamp.now('UTC')
 
+    if args.subcmds=='prepare_obsjacobian_from_pickle':
+        subcmd_prepare_obsjacobian_from_pickle(args)
+
     if args.subcmds=='prepare_obsjacobian':
         subcmd_prepare_obsjacobian(args)
-
-    if args.subcmds=='prepare_obsjacobian_nopickle':
-        subcmd_prepare_obsjacobian_nopickle(args)
 
     if args.subcmds=='monthly_emissions_for_inversion':
         subcmd_monthly_emissions_for_inversion(args)
