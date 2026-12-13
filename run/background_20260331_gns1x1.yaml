@@ -178,6 +178,11 @@ regions :
     levels : ${run.levels}
     short_name : glb6x4
     global: yes
+    redgrid:
+      # cells combined in x per 4-degree row from each pole (90-86, 86-82, 82-78);
+      # closest to the glb100x100 reduced grid (360, 90 and 18 degrees wide)
+      nh : [60, 15, 3]
+      sh : ${.nh}
 
   eur300x200 :
     name : eur300x200

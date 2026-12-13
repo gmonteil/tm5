@@ -270,15 +270,24 @@ contains
     end do
     xyz = ( index(stencil,'x') < index(stencil,'z') )
 
-    ! --- parent air masses at the moments of put_xedges / put_yedges ---
+    ! --- work arrays ---
 
     allocate( parent_mass_change_x(ib-1:ie_+1, jb-1:je_+1, lmc) )
     allocate( parent_mass_change_y(ib-1:ie_+1, jb-1:je_+1, lmc) )
     allocate( parent_mass_change_z(ib-1:ie_+1, jb-1:je_+1, lmc) )
     allocate( parent_mass_x_edge(ib-1:ie_+1, jb-1:je_+1, lmc) )
     allocate( parent_mass_y_edge(ib-1:ie_+1, jb-1:je_+1, lmc) )
+    allocate( mass_edge(0:imc+1, 0:jmc+1, 1:lmc) )
 
+    ! All the steps below are independent from one level to another
+    ! (mass changes only depend on the mass fluxes): one thread per level.
+    ! The work arrays are shared, each thread only touches its own level l.
+
+    !$omp parallel do default(shared) private(l, i, j, ip, jp, k, op)
     do l = 1, lmc
+
+      ! --- parent air masses at the moments of put_xedges / put_yedges ---
+
       do jp = jb-1, je_+1
         do ip = ib-1, ie_+1
           ! mass change of the parent cell in its x, y and z advection steps:
@@ -287,53 +296,53 @@ contains
           parent_mass_change_z(ip,jp,l) = cmp(ip,jp,l-1) - cmp(ip,jp,l)
         end do
       end do
-    end do
 
-    if ( xyz ) then
-      ! parent: put_x | x | put_y | y | z  ; now = after z
-      parent_mass_x_edge = mp(ib-1:ie_+1, jb-1:je_+1, 1:lmc) - parent_mass_change_z - parent_mass_change_y - parent_mass_change_x
-      parent_mass_y_edge = mp(ib-1:ie_+1, jb-1:je_+1, 1:lmc) - parent_mass_change_z - parent_mass_change_y
-    else
-      ! parent: z | put_y | y | put_x | x  ; now = after x
-      parent_mass_y_edge = mp(ib-1:ie_+1, jb-1:je_+1, 1:lmc) - parent_mass_change_x - parent_mass_change_y
-      parent_mass_x_edge = mp(ib-1:ie_+1, jb-1:je_+1, 1:lmc) - parent_mass_change_x
-    end if
+      if ( xyz ) then
+        ! parent: put_x | x | put_y | y | z  ; now = after z
+        parent_mass_x_edge(:,:,l) = mp(ib-1:ie_+1, jb-1:je_+1, l) - parent_mass_change_z(:,:,l) &
+                                    - parent_mass_change_y(:,:,l) - parent_mass_change_x(:,:,l)
+        parent_mass_y_edge(:,:,l) = mp(ib-1:ie_+1, jb-1:je_+1, l) - parent_mass_change_z(:,:,l) &
+                                    - parent_mass_change_y(:,:,l)
+      else
+        ! parent: z | put_y | y | put_x | x  ; now = after x
+        parent_mass_y_edge(:,:,l) = mp(ib-1:ie_+1, jb-1:je_+1, l) - parent_mass_change_x(:,:,l) &
+                                    - parent_mass_change_y(:,:,l)
+        parent_mass_x_edge(:,:,l) = mp(ib-1:ie_+1, jb-1:je_+1, l) - parent_mass_change_x(:,:,l)
+      end if
 
-    ! --- child edge air masses just after the puts (same formulas as put_x/yedges) ---
+      ! --- child edge air masses just after the puts (same formulas as put_x/yedges) ---
 
-    allocate( mass_edge(0:imc+1, 0:jmc+1, 1:lmc) )
-    mass_edge = 0.0
+      mass_edge(:,:,l) = 0.0
 
-    if ( xyz ) then
-      call set_xedges_from_parent( region, parent_mass_x_edge, mass_edge )
-      call set_yedges_from_parent( region, parent_mass_y_edge, mass_edge )
-    else
-      call set_yedges_from_parent( region, parent_mass_y_edge, mass_edge )
-      call set_xedges_from_parent( region, parent_mass_x_edge, mass_edge )
-    end if
+      if ( xyz ) then
+        call set_xedges_from_parent( region, l, parent_mass_x_edge, mass_edge )
+        call set_yedges_from_parent( region, l, parent_mass_y_edge, mass_edge )
+      else
+        call set_yedges_from_parent( region, l, parent_mass_y_edge, mass_edge )
+        call set_xedges_from_parent( region, l, parent_mass_x_edge, mass_edge )
+      end if
 
-    ! --- child advection steps of the block, up to and including the current one ---
+      ! --- child advection steps of the block, up to and including the current one ---
 
-    do k = p0, p
-      op = splitorderzoom(region, k+1)
-      select case ( op )
-        case ( 'x' )
-          call advect_edges_x( region, k, mass_edge )
-        case ( 'y' )
-          call advect_edges_y( region, k, mass_edge )
-        case ( 'z' )
-          call advect_edges_z( region, k, mass_edge )
-        case default
-          cycle   ! no air-mass change
-      end select
-      ! mix_edges follows every advection step; for the current step the
-      ! adjoint needs the state before it:
-      if ( k < p ) call mix_edges_mass( region, mass_edge )
-    end do
+      do k = p0, p
+        op = splitorderzoom(region, k+1)
+        select case ( op )
+          case ( 'x' )
+            call advect_edges_x( region, k, l, mass_edge )
+          case ( 'y' )
+            call advect_edges_y( region, k, l, mass_edge )
+          case ( 'z' )
+            call advect_edges_z( region, k, l, mass_edge )
+          case default
+            cycle   ! no air-mass change
+        end select
+        ! mix_edges follows every advection step; for the current step the
+        ! adjoint needs the state before it:
+        if ( k < p ) call mix_edges_mass( region, l, mass_edge )
+      end do
 
-    ! --- store edge and halo cells ---
+      ! --- store edge and halo cells ---
 
-    do l = 1, lmc
       do j = 1, jmc
         do i = 1, imc
           if ( edge(i,j) == -1 ) mc(i,j,l) = mass_edge(i,j,l)
@@ -343,7 +352,9 @@ contains
       mc(imc+1  ,1:jmc,l) = mass_edge(imc+1  ,1:jmc,l)
       mc(1:imc  ,0    ,l) = mass_edge(1:imc  ,0    ,l)
       mc(1:imc  ,jmc+1,l) = mass_edge(1:imc  ,jmc+1,l)
+
     end do
+    !$omp end parallel do
 
     deallocate( mass_edge, parent_mass_x_edge, parent_mass_y_edge )
     deallocate( parent_mass_change_x, parent_mass_change_y, parent_mass_change_z )
@@ -362,17 +373,18 @@ contains
   ! put_xedges (advectx.F90): halo columns and x-wall cells from the parent air
   ! mass at the moment of the put (parent_mass_x_edge, parent indices)
 
-  subroutine set_xedges_from_parent( region, parent_mass_x_edge, mass_edge )
+  subroutine set_xedges_from_parent( region, l, parent_mass_x_edge, mass_edge )
 
     use dims, only : im, jm, lm, parent, xref, yref, zref
     use dims, only : ibeg, iend, jbeg
 
     integer, intent(in)     ::  region
+    integer, intent(in)     ::  l          ! level
     real, intent(in)        ::  parent_mass_x_edge(ibeg(region)-1:,jbeg(region)-1:,:)
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     integer   ::  imc, jmc, lmc, xref_, yref_, zref_, ib, ie_, jb
-    integer   ::  j, l, jp
+    integer   ::  j, jp
 
     imc = im(region) ; jmc = jm(region) ; lmc = lm(region)
     xref_ = xref(region)/xref(parent(region))
@@ -380,14 +392,12 @@ contains
     zref_ = zref(region)/zref(parent(region))
     ib = ibeg(region) ; ie_ = iend(region) ; jb = jbeg(region)
 
-    do l = 1, lmc
-      do j = 1, jmc
-        jp = jb + (j-1)/yref_
-        mass_edge(0    ,j,l) = parent_mass_x_edge(ib-1 ,jp,l) / real(yref_*zref_)
-        mass_edge(imc+1,j,l) = parent_mass_x_edge(ie_+1,jp,l) / real(yref_*zref_)
-        mass_edge(1:xref_        ,j,l) = parent_mass_x_edge(ib ,jp,l) / real(xref_*yref_*zref_)
-        mass_edge(imc-xref_+1:imc,j,l) = parent_mass_x_edge(ie_,jp,l) / real(xref_*yref_*zref_)
-      end do
+    do j = 1, jmc
+      jp = jb + (j-1)/yref_
+      mass_edge(0    ,j,l) = parent_mass_x_edge(ib-1 ,jp,l) / real(yref_*zref_)
+      mass_edge(imc+1,j,l) = parent_mass_x_edge(ie_+1,jp,l) / real(yref_*zref_)
+      mass_edge(1:xref_        ,j,l) = parent_mass_x_edge(ib ,jp,l) / real(xref_*yref_*zref_)
+      mass_edge(imc-xref_+1:imc,j,l) = parent_mass_x_edge(ie_,jp,l) / real(xref_*yref_*zref_)
     end do
 
   end subroutine set_xedges_from_parent
@@ -396,17 +406,18 @@ contains
   ! put_yedges (advecty.F90): halo rows and y-wall cells from the parent air
   ! mass at the moment of the put (parent_mass_y_edge, parent indices)
 
-  subroutine set_yedges_from_parent( region, parent_mass_y_edge, mass_edge )
+  subroutine set_yedges_from_parent( region, l, parent_mass_y_edge, mass_edge )
 
     use dims, only : im, jm, lm, parent, xref, yref, zref
     use dims, only : ibeg, jbeg, jend
 
     integer, intent(in)     ::  region
+    integer, intent(in)     ::  l          ! level
     real, intent(in)        ::  parent_mass_y_edge(ibeg(region)-1:,jbeg(region)-1:,:)
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     integer   ::  imc, jmc, lmc, xref_, yref_, zref_, ib, jb, je_
-    integer   ::  i, j, l, ip
+    integer   ::  i, j, ip
 
     imc = im(region) ; jmc = jm(region) ; lmc = lm(region)
     xref_ = xref(region)/xref(parent(region))
@@ -414,15 +425,13 @@ contains
     zref_ = zref(region)/zref(parent(region))
     ib = ibeg(region) ; jb = jbeg(region) ; je_ = jend(region)
 
-    do l = 1, lmc
-      do i = 1, imc
-        ip = ib + (i-1)/xref_
-        mass_edge(i,0    ,l) = parent_mass_y_edge(ip,jb-1 ,l) / real(xref_*zref_)
-        mass_edge(i,jmc+1,l) = parent_mass_y_edge(ip,je_+1,l) / real(xref_*zref_)
-        do j = 1, yref_
-          mass_edge(i,j      ,l) = parent_mass_y_edge(ip,jb ,l) / real(xref_*yref_*zref_)
-          mass_edge(i,jmc+1-j,l) = parent_mass_y_edge(ip,je_,l) / real(xref_*yref_*zref_)
-        end do
+    do i = 1, imc
+      ip = ib + (i-1)/xref_
+      mass_edge(i,0    ,l) = parent_mass_y_edge(ip,jb-1 ,l) / real(xref_*zref_)
+      mass_edge(i,jmc+1,l) = parent_mass_y_edge(ip,je_+1,l) / real(xref_*zref_)
+      do j = 1, yref_
+        mass_edge(i,j      ,l) = parent_mass_y_edge(ip,jb ,l) / real(xref_*yref_*zref_)
+        mass_edge(i,jmc+1-j,l) = parent_mass_y_edge(ip,je_,l) / real(xref_*yref_*zref_)
       end do
     end do
 
@@ -431,7 +440,7 @@ contains
 
   ! x advection at forward position k (advectxzoom + dynamu, air mass only)
 
-  subroutine advect_edges_x( region, k, mass_edge )
+  subroutine advect_edges_x( region, k, l, mass_edge )
 
     use dims,        only : im, jm, lm, parent, xref, yref, zref, tref
     use dims,        only : ibeg, iend, jbeg
@@ -440,11 +449,12 @@ contains
 
     integer, intent(in)     ::  region
     integer, intent(in)     ::  k
+    integer, intent(in)     ::  l          ! level
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     real, dimension(:,:,:), pointer  ::  amc, amp
     integer   ::  imc, jmc, lmc, xref_, yref_, zref_, tref_, ib, ie_, jb
-    integer   ::  n, q, i, j, l, js, je, ls, le, is, ie, jp
+    integer   ::  n, q, i, j, js, je, ls, le, is, ie, jp
     logical   ::  enc, zero_outer
     character ::  dir
     real      ::  fw, fe
@@ -495,7 +505,8 @@ contains
 #endif
 
     is = xref_ ; ie = imc-xref_+1
-    do l = ls, le
+    ! level l only, if within the scope:
+    if ( (l >= ls) .and. (l <= le) ) then
       do j = js, je
         ! compress_xedges:
         if ( xref_ > 1 ) then
@@ -528,7 +539,7 @@ contains
           mass_edge(imc-xref_+1:imc,j,l) = mass_edge(imc-xref_+1,j,l) / real(xref_)
         end if
       end do
-    end do
+    end if
 
     nullify( amc, amp )
 
@@ -537,7 +548,7 @@ contains
 
   ! y advection at forward position k (advectyzoom + dynamv, air mass only)
 
-  subroutine advect_edges_y( region, k, mass_edge )
+  subroutine advect_edges_y( region, k, l, mass_edge )
 
     use dims,        only : im, jm, lm, parent, xref, yref, zref, tref
     use dims,        only : ibeg, jbeg, jend
@@ -546,11 +557,12 @@ contains
 
     integer, intent(in)     ::  region
     integer, intent(in)     ::  k
+    integer, intent(in)     ::  l          ! level
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     real, dimension(:,:,:), pointer  ::  bmc, bmp
     integer   ::  imc, jmc, lmc, xref_, yref_, zref_, tref_, ib, jb, je_
-    integer   ::  n, q, i, j, l, is, ie, ls, le, js, je, ip
+    integer   ::  n, q, i, j, is, ie, ls, le, js, je, ip
     logical   ::  enc, zero_outer
     character ::  dir
     real      ::  fs, fn
@@ -600,7 +612,8 @@ contains
 #endif
 
     js = yref_ ; je = jmc-yref_+1
-    do l = ls, le
+    ! level l only, if within the scope:
+    if ( (l >= ls) .and. (l <= le) ) then
       do i = is, ie
         ! compress_yedges:
         if ( yref_ > 1 ) then
@@ -630,7 +643,7 @@ contains
           mass_edge(i,jmc-yref_+1:jmc,l) = mass_edge(i,jmc-yref_+1,l) / real(yref_)
         end if
       end do
-    end do
+    end if
 
     nullify( bmc, bmp )
 
@@ -639,7 +652,7 @@ contains
 
   ! z advection at forward position k (advectzzoom + dynamw, air mass only)
 
-  subroutine advect_edges_z( region, k, mass_edge )
+  subroutine advect_edges_z( region, k, l, mass_edge )
 
     use dims,        only : im, jm, lm, parent, xref, yref, tref
     use dims,        only : nsplitsteps, n_operators, splitorderzoom
@@ -647,11 +660,12 @@ contains
 
     integer, intent(in)     ::  region
     integer, intent(in)     ::  k
+    integer, intent(in)     ::  l          ! level
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     real, dimension(:,:,:), pointer  ::  cmc
     integer   ::  imc, jmc, lmc, xref_, yref_, tref_
-    integer   ::  n, q, i, j, l, is, ie, js, je
+    integer   ::  n, q, i, j, is, ie, js, je
     logical   ::  enc
     character ::  dir
 
@@ -685,11 +699,9 @@ contains
       end select
     end do
 
-    do l = 1, lmc
-      do j = js, je
-        do i = is, ie
-          mass_edge(i,j,l) = mass_edge(i,j,l) + cmc(i,j,l-1) - cmc(i,j,l)
-        end do
+    do j = js, je
+      do i = is, ie
+        mass_edge(i,j,l) = mass_edge(i,j,l) + cmc(i,j,l-1) - cmc(i,j,l)
       end do
     end do
 
@@ -700,18 +712,19 @@ contains
 
   ! mix_edges (zoom_tools.F90), air mass only
 
-  subroutine mix_edges_mass( region, mass_edge )
+  subroutine mix_edges_mass( region, l, mass_edge )
 
     use dims,        only : im, jm, lm, parent, xref, yref
     use global_data, only : region_dat
 
     integer, intent(in)     ::  region
+    integer, intent(in)     ::  l          ! level
     real, intent(inout)     ::  mass_edge(0:,0:,:)
 
     integer, dimension(:,:), pointer  ::  edge
     real, allocatable                 ::  tp(:,:)
     integer   ::  imc, jmc, lmc, xref_, yref_, imp, jmp
-    integer   ::  i, j, l, ip, jp
+    integer   ::  i, j, ip, jp
     real      ::  xyref
 
     imc = im(region) ; jmc = jm(region) ; lmc = lm(region)
@@ -723,32 +736,30 @@ contains
     imp = imc/xref_ ; jmp = jmc/yref_
     allocate( tp(imp,jmp) )
 
-    do l = 1, lmc
-      tp = 0.0
+    tp = 0.0
+    do j = 1, jmc
+      jp = 1 + (j-1)/yref_
+      do i = 1, imc
+        if ( edge(i,j) /= -1 ) cycle
+        ip = 1 + (i-1)/xref_
+        tp(ip,jp) = tp(ip,jp) + mass_edge(i,j,l)/xyref
+      end do
+    end do
+    if ( xref_ > 1 ) then          ! x-walls (skipped by mix_edges when xref_ == 1)
       do j = 1, jmc
         jp = 1 + (j-1)/yref_
-        do i = 1, imc
-          if ( edge(i,j) /= -1 ) cycle
-          ip = 1 + (i-1)/xref_
-          tp(ip,jp) = tp(ip,jp) + mass_edge(i,j,l)/xyref
-        end do
+        mass_edge(1:xref_        ,j,l) = tp(1  ,jp)
+        mass_edge(imc-xref_+1:imc,j,l) = tp(imp,jp)
       end do
-      if ( xref_ > 1 ) then          ! x-walls (skipped by mix_edges when xref_ == 1)
-        do j = 1, jmc
-          jp = 1 + (j-1)/yref_
-          mass_edge(1:xref_        ,j,l) = tp(1  ,jp)
-          mass_edge(imc-xref_+1:imc,j,l) = tp(imp,jp)
-        end do
-      end if
-      do j = 1, yref_                ! south y-wall
-        do i = 1, imc
-          mass_edge(i,j,l) = tp(1+(i-1)/xref_,1)
-        end do
+    end if
+    do j = 1, yref_                ! south y-wall
+      do i = 1, imc
+        mass_edge(i,j,l) = tp(1+(i-1)/xref_,1)
       end do
-      do j = jmc-yref_+1, jmc        ! north y-wall
-        do i = 1, imc
-          mass_edge(i,j,l) = tp(1+(i-1)/xref_,jmp)
-        end do
+    end do
+    do j = jmc-yref_+1, jmc        ! north y-wall
+      do i = 1, imc
+        mass_edge(i,j,l) = tp(1+(i-1)/xref_,jmp)
       end do
     end do
 

@@ -144,10 +144,6 @@ module chemistry
                 call get_lossrate(tracer%reactions(ireac), period, region, lrate, status)
                 IF_NOTOK_RETURN(status=1)
 
-                ! Make sure the loss rate is set to 0 outside the region/vertical domain of application of the reaction
-                call apply_l_domain(lrate, tracer%reactions(ireac), region, status)
-                IF_NOTOK_RETURN(status=1)
-
                 ! Accumulate
                 loss_rate = loss_rate + lrate
 
@@ -207,20 +203,19 @@ module chemistry
         end function get_rrate_field
 
 
-        subroutine apply_l_domain(field, reaction, region, status)
+        subroutine apply_l_domain(reaction, region, status)
             ! domain :
             ! total  = total atmosphere
             ! tropo  = troposphere only
             ! strato = stratosphere only
-            ! set loss rates outside specified domain to zero
+            ! set the stored fields of the reaction (reaction%conc: loss rates or concentrations) to zero outside the specified domain
 
             use tm5_geometry,   only : lli, levi
             use global_data,    only : region_dat
             use meteo,          only : pclim_dat    ! pressure climatology
             use go,             only : gol, goerr
 
-            real, dimension(:, :, :), intent(inout)     :: field
-            type(react_t), intent(in)                   :: reaction
+            type(react_t), intent(inout)                :: reaction
             integer, intent(in)                         :: region
             integer, intent(out)                        :: status
 
@@ -228,6 +223,10 @@ module chemistry
             real                                        :: lat
             real                                        :: pres, pres_tropopause
             character(len=*), parameter                 :: rname = mname//'/Apply_L_Domain'
+
+            status = 0
+
+            associate (field => reaction%conc(region)%values)
 
             do ilat = 1, jm(region)
                 ! current latitude:
@@ -265,6 +264,8 @@ module chemistry
                     end do
                 end do
             end do
+
+            end associate
         end subroutine apply_l_domain
 
 
@@ -278,6 +279,7 @@ module chemistry
             type(TDate), dimension(2), intent(in)       :: period
             integer, intent(out)                        :: status
 
+            integer                                     :: region
             character(len=*), parameter                 :: rname = mname//'/read_fields'
 
             status = 0
@@ -298,6 +300,12 @@ module chemistry
                     TRACEBACK; status=1; return
             end select
             IF_NOTOK_RETURN(status=1)
+
+            ! Set the fields to 0 outside the domain of application of the reaction.
+            do region = 1, nregions
+                call apply_l_domain(reaction, region, status)
+                IF_NOTOK_RETURN(status=1)
+            end do
         end subroutine read_fields
 
 
