@@ -7,7 +7,6 @@
     - [ ] (5) MV/txk to adapt fortran code such that the choice under item (4) is read in and used
 - GUI (analysis)
     - []  TK to come up with a strategy for this: Add Chi2 with sigma = sqrt (sigma_obs**2 + sigma_model **2), and sigma model from a crude approximation derived from short scale variability of the obs, or the variability of the meteo (representation error approximation from slopes may also be there ...
-    - [ ] (1) GM: arrange access to cleant up version of the tool: new repository "fit-ic"
     - [ ] (2) GM: Debug visualisation of the emission budget in configuration part of the GUI (to allow perform a quick sanity check)
     - [ ] (9) GM: to implement that option of making an uploaded emission file public (e.g. only show the user specific subdir in the emissions folder to that very user); maybe we also need to validate the file ourselves before it is allowed to be public
     - [ ] (10) GM: Add plot or table that indicates relative contribution of each sector to total signal at each site (only if we run sectors separately), this is not urgent, can be added later ...
