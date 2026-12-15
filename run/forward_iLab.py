@@ -20,13 +20,19 @@ def get_hostname():
     hostname = socket.gethostname()
     return hostname
 
+
+try:
+    default_host = os.environ['TM5_HOST']
+except KeyError:
+    default_host = None #-- then it must be provided on command line!!
+
 parser = ArgumentParser()
 parser.add_argument('-b', '--build', action='store_true', default=False, help='Use this option to compile the code')
 parser.add_argument('--build-only', action='store_true', default=False)
 parser.add_argument('--build-dir',
                     help="""over-ride default build directory as it is defined in configuration file.""")
 parser.add_argument('--rcfile-only', action='store_true', default=False, help="""only create the TM5 rcfile (nor compiling neither running TM5).""")
-parser.add_argument('-m', '--host', default=os.environ['TM5_HOST'])
+parser.add_argument('-m', '--host', default=default_host)
 parser.add_argument('--trange',
                     metavar=('tstart','tend'),
                     nargs=2,
@@ -60,7 +66,10 @@ machine = args.host
 platform = get_hostname()
 dconf = OmegaConf.load(str(yaml_file))
 #-- consistency
-if not machine in dconf.keys():
+if machine is None:
+    msg = f"no machein/host configuration provided and no default available"
+    raise RuntimeError(msg)
+elif not machine in dconf.keys():
     msg = f"selected machine -->{args.host}<-- not found in configuration file."
     raise RuntimeError(msg)
 #-- override settings
