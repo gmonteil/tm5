@@ -956,6 +956,12 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
                   'index': idi,
                   'region': reg }
             ).set_index('index')
+            #
+            #-- network information (for global flask stations)
+            #
+            if 'network' in inpf['CH4']:
+                obstable.loc[:,'network'] = inpf['CH4']['network'][:]
+                obstable['network'] = obstable['network'].astype(str)
             #-- add output
             obstable.loc[ido, 'tm5_fwd'] = tm5mix
             #-- convert byte-string to normal string
@@ -969,14 +975,17 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
     logger.info(msg)
 
     # ------------------------------------
-    # 2(a). restrict to selected observational period and/or selected stations
+    # 2(a). restrict to selected observational period
     #
     cnd_time = (obstable['time']>=obs_firstday)&(obstable['time']<dir_end)
     obstable = obstable.loc[cnd_time,:]
     nobs_act = len(obstable)
-    msg = f"...restricted to {obstime_tag} ({nobs_act} observations remaining"
+    msg = f"...restricted to {obstime_tag} ({nobs_act} observations remaining)"
     logger.debug(msg)
     outname_tokens = [f'obstable', domain_tag, 'with-tm5-fwd', obstime_tag]
+    # ------------------------------------
+    # 2(b). restrict to selected stations (if so)
+    #
     if args.stations!=None:
         cnd_station = obstable['obsid'].isin(args.stations)
         obstable = obstable.loc[cnd_station,:]
@@ -984,6 +993,25 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
         msg = f"...restricted to {station_tag} ({nobs_act} observations remaining"
         logger.debug(msg)
         outname_tokens += [station_tag,]
+    # ------------------------------------
+    # 2(c). restrict to NOAA network (if so and applies only to global flask sites)
+    #
+    if args.noaa_network and domain_tag=='glb6x4':
+        if not 'network' in obstable.columns:
+            msg = f"NOAA network filter request not possible because " \
+                f"network information is not provided in obstable."
+            raise RuntimeError(msg)
+        msg = f"detected networks in global flask observations " \
+            f"-->{obstable['network'].unique()}<--"
+        logger.debug(msg)
+        cnd_network = obstable['network']=='NOAA'
+        nobs_prev = len(obstable)
+        obstable = obstable.loc[cnd_network,:]
+        nobs_act = len(obstable)
+        msg = f"...restricted to NOAA network stations " \
+            f"({nobs_act} observations remaining, {nobs_prev-nobs_act} were dropped)"
+        logger.debug(msg)
+        outname_tokens += ['noaa-network',]
     #
     #-- add generic station identifier (similar for flask and ICOS stations)
     #   (NOTE: for flask stations the 'obsid' additionally contains
@@ -2321,7 +2349,26 @@ def subcmd_tm5fwd_comparison(args):
          }, axis=1)
     dfcmp.loc[:,f'{desc2}'] = table2.loc[:,'tm5_fwd']
     #
-    #-- prefer interactive html output
+    #-- csv output
+    #
+    outname = f"{desc1}--vs--{desc2}.csv"
+    if args.outname!=None:
+        outname = args.outname
+    if args.outdir!=None:
+        outname = args.outdir / outname
+        outname.parent.mkdir(parents=True, exist_ok=True)
+    dfcsv = dfcmp.copy()
+    dfcsv.loc[:,f'{desc2}-{desc1}'] = dfcsv.loc[:,f'{desc2}'] - dfcsv.loc[:,f'{desc1}']
+    dfcsv.loc[:,f'abs({desc2}-{desc1})/{desc1}'] = np.abs(dfcsv.loc[:,f'{desc2}'].values - dfcsv.loc[:,f'{desc1}'].values)/dfcsv.loc[:,f'{desc1}'].values
+    dfcsv.to_csv(outname, index=False)
+    adif_mean = dfcsv.loc[:,f'{desc2}-{desc1}'].abs().mean()
+    rdif_mean = dfcsv.loc[:,f'abs({desc2}-{desc1})/{desc1}'].mean()
+    msg = f"mean absolute/relative differences {adif_mean}/{rdif_mean}"
+    logger.info(msg)
+    msg = f"generated ***{str(outname)}***"
+    logger.info(msg)
+    #
+    #-- interactive html output
     #
     outname = f"{desc1}--vs--{desc2}.html"
     if args.outname!=None:
@@ -2358,7 +2405,7 @@ subparsers = parser.add_subparsers( title='Available Subcommands',
 #--       prepare_obsjacobian_from_pickle
 #
 sparser = subparsers.add_parser('prepare_obsjacobian_from_pickle',
-                                help="""preparation of NetCDF file providing an observational Jacobian and further inputs required for FIT-IC inversion system.""")
+                                help="""***DEPRECEATED*** preparation of NetCDF file providing an observational Jacobian and further inputs required for FIT-IC inversion system. ***DEPRECEATED***""")
 sparser.add_argument('pickle_filepath',
                     type=Path,
                     help="""use serialized footprint information from previous run (and don't reparse footprints.""")
@@ -2403,6 +2450,9 @@ sparser.add_argument('--obs_lastday',
 sparser.add_argument('--stations',
                      nargs='+',
                      help="""restrict to selected stations.""")
+sparser.add_argument('--noaa_network',
+                     action='store_true',
+                     help="""whether to restrict to NOAA stations in global flask network""")
 sparser.add_argument('--add_daily_obsjac',
                      action='store_true',
                      help="""whether to add the daily observational Jacobian to NetCDF ouput (which is currently not used in the inversion environment).""")
@@ -2506,6 +2556,23 @@ sparser.add_argument('--outdir',
                      type=Path,
                      help="""top-level directory for any generated outputs..""")
 
+# #
+# #--
+# #
+# sparser = subparsers.add_parser('obsjac_sensitivity_visu',
+#                                 help="""visualisation of sensitivity field in observational Jacobian""")
+# sparser.add_argument('obsjac_filepath',
+#                      help="""observation Jacobian file provided in NetCDF format.""")
+# sparser.add_argument('--figsize',
+#                      default=(10,6),
+#                      help="""figure size (width/height) [inch].""")
+# sparser.add_argument('--dpi',
+#                      default=150,
+#                      help="""dots-per-inch.""")
+# sparser.add_argument('--outdir',
+#                      type=Path,
+#                      help="""top-level directory for any generated outputs..""")
+
 
 
 ################################################################################
@@ -2537,7 +2604,10 @@ def main(args):
     if args.subcmds=='tm5fwd_comparison':
         subcmd_tm5fwd_comparison(args)
 
-    #
+    # if args.subcmds=='obsjac_sensitivity_visu':
+    #     subcmd_obsjac_sensitivity_visu(args)
+
+     #
     te = Timestamp.now('UTC')
     msg = f"...subcommand +++{args.subcmds}+++ DONE (time_elapsed={te-ts})"
     logger.info(msg)
