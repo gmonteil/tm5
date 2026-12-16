@@ -351,6 +351,8 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
     outname_tokens = [f'iniconc', domain_tag, obstime_tag]
     if args.stations!=None:
         outname_tokens += [station_tag,]
+    if args.noaa_network  and domain_tag=='glb6x4':
+        outname_tokens += ['noaa-network',]
     outname = '_'.join(outname_tokens) + f".csv"
     if args.outdir!=None:
         outname = args.outdir / outname
@@ -612,7 +614,10 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
     #
     #--       o u t p u t   g e n e r a t i o n
     #
-    outname_tokens = ["fitic-inversion-input", obsid_tag, domain_tag, obsday_tag, emis_tag]
+    if args.noaa_network  and domain_tag=='glb6x4':
+        obsid_tag = f"{obsid_tag}--noaa-network"
+    outname_tokens = ["fitic-inversion-input", obsid_tag,]
+    outname_tokens += [domain_tag, obsday_tag, emis_tag,]
     outname = '_'.join(outname_tokens) + '.nc'
     if args.outdir!=None:
         outname = args.outdir / outname
