@@ -43,7 +43,7 @@ from tm5.fitic import tm5emisdir_load_emissions2D
 from tm5.fitic import get_fitic_region_table
 from tm5.fitic import ojac_glb6x4_redistribute_to_fitic
 from tm5.fitic import ojac_glb6x4_redistribute_to_fitic_lessmem
-
+from tm5.post.utilities import create_sha512 as sha512
 
 def set_outname(optionsORdir : Union[str, argparse.Namespace], aname : str, only_dir=False):
     """Function to assemble name of an output file according to a suggested name
@@ -988,6 +988,173 @@ def subcmd_prepare_obsjacobian(args : ArgumentNamespace) -> None:
         logger.info(msg)
 
 
+def subcmd_concat_obsjacobian(args):
+    """
+    """
+    complevel = args.__dict__.get('complevel',4)
+    desc_list = args.descriptions
+    ds_list = [xr.open_dataset(f, decode_cf=False) for f in args.files]
+    in1, in2 = ds_list
+
+    #
+    #-- consistency check
+    #
+    # sizes must match
+    for dim in ["ng", "nemismon", "ntc", "nstrlen"]:
+        assert in1.sizes[dim] == in2.sizes[dim], f"dim {dim}: {in1.sizes[dim]} != {in2.sizes[dim]}"
+
+    # grid content must match (use allclose for float robustness)
+    for v in ["lon", "lat"]:
+        assert np.array_equal(in1[v].values, in2[v].values), f"{v} differs"
+    assert all(x == y for x, y in zip(in1["region_ftn"].values.ravel(), in2["region_ftn"].values.ravel()))
+
+    # --- concat obs-dimension variables ---
+    obs_vars = ["obs", "iniconc", "station", "station_ftn", "obstime",
+                "obs_calendar", "obs_jacobian"]
+    merged = {}
+    for v in obs_vars:
+        da = xr.concat([ds[v] for ds in ds_list], dim="nobs")
+        merged[v] = da
+
+    # --- station list: union, preserving order ---
+    def char_rows_to_strs(char_da):
+        """(n, nstrlen) S1 array -> list of trailing-null/space-stripped strings."""
+        out = []
+        for row in char_da.values:
+            b = b"".join(bytes(x) for x in row)
+            out.append(b.rstrip(b"\x00 ").decode("utf-8", errors="replace").strip())
+        return out
+
+    def stations(ds):
+        if "station_id_ftn" in ds and ds["station_id_ftn"].ndim == 2:
+            return char_rows_to_strs(ds["station_id_ftn"])
+        if "station_id" in ds:
+            vals = ds["station_id"].values
+            if vals.dtype.kind in "US" and vals.ndim == 1:
+                return [str(v) for v in vals]
+            if vals.dtype.kind == "O" and vals.ndim == 1:
+                return [str(v) for v in vals]
+        # fall back to the per-observation station list
+        if "station_ftn" in ds and ds["station_ftn"].ndim == 2:
+            return char_rows_to_strs(ds["station_ftn"])
+        return [str(v) for v in ds["station"].values]
+    
+    all_stations = []
+    for ds in ds_list:
+        for s in stations(ds):
+            if s not in all_stations:
+                all_stations.append(s)
+    nsta = len(all_stations)
+
+    # --- scalar/dim-independent variables come from the first file (identical) ---
+    in1 = ds_list[0]
+    for v in ["lon", "lat", "region", "region_ftn", "emismon", "emismon_calendar"]:
+        merged[v] = in1[v]
+
+    # --- station variables, reordered to the union list ---
+    nstrlen = in1.sizes["nstrlen"]
+    ntc = in1.sizes["ntc"]
+    merged["station_id"] = xr.DataArray(np.array(all_stations, dtype=object), dims="nsta")
+    merged["station_id_ftn"] = xr.DataArray(
+        np.zeros((nsta, nstrlen), dtype="S1"), dims=("nsta", "nstrlen"))
+    for i, s in enumerate(all_stations):
+        b = s.encode().ljust(nstrlen, b"\x00")[:nstrlen]
+        merged["station_id_ftn"].values[i, :] = np.frombuffer(b, dtype="S1")
+
+    for v, name in [("station_lon", "station_lon"), ("station_lat", "station_lat"),
+                    ("station_alt", "station_alt")]:
+        lut = {}
+        for ds in ds_list:
+            ids = stations(ds)
+            for j, s in enumerate(ids):
+                lut[s] = float(ds[v].values[j])
+        merged[v] = xr.DataArray([lut[s] for s in all_stations], dims="nsta")
+
+    out = xr.Dataset(merged)
+    out = out.assign_coords({"nobs": np.arange(out.sizes["nobs"]),
+                             "nsta": np.arange(nsta),
+                             "ng": in1["ng"].values,
+                             "nemismon": in1["nemismon"].values,
+                             "ntc": in1["ntc"].values,
+                             "nstrlen": in1["nstrlen"].values})
+    #
+    #-- output generation
+    #
+    tmin = pd.Timestamp(out['obstime'].min().values.reshape((1,))[0])
+    tmax = pd.Timestamp(out['obstime'].max().values.reshape((1,))[0])
+    obs_tag = f"obs-{tmin.strftime('%Y-%m-%d')}--{tmax.strftime('%Y-%m-%d')}"
+    first_emismon = out['emismon'].isel(nemismon=0).values.reshape((1,))[0]
+    emis_tag = f"emis-start-{first_emismon}"
+    desc_tag = '--'.join(desc_list)
+    outname_tokens = ['fitic-inversion-input', desc_tag, obs_tag, emis_tag,]
+    outname = '_'.join(outname_tokens) + '.nc'
+    if args.outdir!=None:
+        outname = args.outdir / outname
+        outname.parent.mkdir(parents=True, exist_ok=True)
+
+    with Dataset(outname, "w", format="NETCDF4") as nc:
+        # dimensions (no coordinate variables created for them!)
+        nc.createDimension("ng", len(out["lon"]))
+        nc.createDimension("nemismon", out.sizes["nemismon"])
+        nc.createDimension("nobs", out.sizes["nobs"])
+        nc.createDimension("nsta", out.sizes["nsta"])
+        nc.createDimension("ntc", out.sizes["ntc"])
+        nc.createDimension("nstrlen", out.sizes["nstrlen"])
+
+        def add_var(name, dims, data, dtype="f8", complevel=complevel, **kwargs):
+            v = nc.createVariable(name, dtype, dims, zlib=True, complevel=complevel,
+                                  shuffle=True, **kwargs)
+            v[...] = data
+            return v
+
+        # plain numeric/string variables, compressed, no _FillValue issues
+        for v in ["lon", "lat", "obs", "iniconc", "station_lon", "station_lat", "station_alt"]:
+            add_var(v, (out[v].dims[-1],), out[v].values,
+                    dtype=out[v].dtype, fill_value=False)   # no _FillValue attribute, no NaN
+
+        # Fortran char variables: fixed char(nstrlen), no string1 anywhere
+        def add_ftn(name, dims, strings, nstr):
+            arr = np.zeros((len(strings), nstr), dtype="S1")
+            for i, s in enumerate(strings):
+                b = s.encode().ljust(nstr, b"\x00")[:nstr]
+                arr[i, :] = np.frombuffer(b, dtype="S1")
+            add_var(name, dims, arr, dtype="S1", fill_value=False)
+
+        nstr = out.sizes["nstrlen"]
+        add_ftn("region_ftn", ("ng", "nstrlen"), char_rows_to_strs(out["region_ftn"]), nstr)
+        add_ftn("station_ftn", ("nobs", "nstrlen"), char_rows_to_strs(out["station_ftn"]), nstr)
+        add_ftn("station_id_ftn", ("nsta", "nstrlen"), all_stations, nstr)
+
+        # remaining variables
+        rem_vars = ["obs_calendar", "emismon_calendar", "obs_jacobian",]
+        for var in rem_vars:
+            add_var(var, out[var].dims, out[var].values, dtype=out[var].dtype, complevel=complevel)
+        #
+        # copy variable attributes from first input Jacobian file
+        # (those should be equal in both input files)
+        #
+        for varname,ncvar in nc.variables.items():
+            invar = in1[varname]
+            for k in invar.attrs:
+                ncvar.setncattr(k, invar.attrs[k])
+        #
+        #-- add global attributes
+        #
+        nc.description = f"combined observational inputs for FIT-IC Fortran inversion system."
+        nc.input_file1 = f"{str(args.files[0])}"
+        nc.input_file1_sha512 = sha512(args.files[0])
+        nc.input_file2 = f"{str(args.files[1])}"
+        nc.input_file2_sha512 = sha512(args.files[1])
+        try:
+            nc.processing_platform = f"{os.environ['USER']}@{os.environ['HOSTNAME']}"
+        except KeyError:
+            pass
+        nc.history = f"{' '.join(sys.argv)}"
+        nc.date_created = Timestamp.now('UTC').isoformat()
+        msg = f"generated ***{str(outname)}***"
+        logger.info(msg)
+
+
 def subcmd_monthly_emissions_for_inversion(args : ArgumentNamespace) -> None:
     """
     Preparation of monthly averaged emissions suitable as input for (Fortran based)
@@ -1671,6 +1838,23 @@ sparser.add_argument('--outdir',
                      help="""destination directory for all generated outputs.""")
 
 #
+#--       concat_obsjacobian
+#
+sparser = subparsers.add_parser('concat_obsjacobian',
+                                help="""concat two NetCDF files providing observational Jacobian input prepared for the FIT-IC Fortran inversion system.""")
+sparser.add_argument('files',
+                     nargs=2,
+                     type=Path,
+                     help="""two obs Jacobian NetCDF files prepared for Fortran inversion system.""")
+sparser.add_argument('--descriptions',
+                     nargs=2,
+                     default=['file1','file2'],
+                     help="""(short) descriptors for both input files (default: %(default)s).""")
+sparser.add_argument('--outdir',
+                     type=Path,
+                     help="""destination directory for all generated outputs.""")
+
+#
 #--       monthly_emissions_for_inversion
 #
 sparser = subparsers.add_parser('monthly_emissions_for_inversion',
@@ -1790,11 +1974,11 @@ def main(args):
 
     ts = Timestamp.now('UTC')
 
-    if args.subcmds=='prepare_obsjacobian_from_pickle':
-        subcmd_prepare_obsjacobian_from_pickle(args)
-
     if args.subcmds=='prepare_obsjacobian':
         subcmd_prepare_obsjacobian(args)
+
+    if args.subcmds=='concat_obsjacobian':
+        subcmd_concat_obsjacobian(args)
 
     if args.subcmds=='monthly_emissions_for_inversion':
         subcmd_monthly_emissions_for_inversion(args)
