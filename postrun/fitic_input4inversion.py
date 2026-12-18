@@ -993,6 +993,9 @@ def subcmd_concat_obsjacobian(args):
     """
     complevel = args.__dict__.get('complevel',4)
     desc_list = args.descriptions
+    #
+    #-- read fitic files into xarray datasets
+    #
     ds_list = [xr.open_dataset(f, decode_cf=False) for f in args.files]
     in1, in2 = ds_list
 
@@ -1008,12 +1011,31 @@ def subcmd_concat_obsjacobian(args):
         assert np.array_equal(in1[v].values, in2[v].values), f"{v} differs"
     assert all(x == y for x, y in zip(in1["region_ftn"].values.ravel(), in2["region_ftn"].values.ravel()))
 
+    #
+    #-- potential filtering for selected stations
+    #
+    if args.stations_file1!=None:
+        ds_keep = [ _.lower() for _ in args.stations_file1 ]
+        obs_mask = np.array([s.lower() in ds_keep for s in in1.station.values])
+        sta_mask = np.array([s.lower() in ds_keep for s in in1.station_id.values])
+        in1 = in1.isel(nobs=obs_mask, nsta=sta_mask)
+    if args.stations_file2!=None:
+        ds_keep = [ _.lower() for _ in args.stations_file2 ]
+        obs_mask = np.array([s.lower() in ds_keep for s in in2.station.values])
+        sta_mask = np.array([s.lower() in ds_keep for s in in2.station_id.values])
+        in2 = in2.isel(nobs=obs_mask, nsta=sta_mask)
+    #
+    #-- update list
+    #
+    ds_list = [in1, in2]
+    #
     # --- concat obs-dimension variables ---
+    #
     obs_vars = ["obs", "iniconc", "station", "station_ftn", "obstime",
                 "obs_calendar", "obs_jacobian"]
     merged = {}
     for v in obs_vars:
-        da = xr.concat([ds[v] for ds in ds_list], dim="nobs")
+        da = xr.concat([ds[v] for ds in [in1, in2]], dim="nobs")
         merged[v] = da
 
     # --- station list: union, preserving order ---
@@ -1040,14 +1062,13 @@ def subcmd_concat_obsjacobian(args):
         return [str(v) for v in ds["station"].values]
     
     all_stations = []
-    for ds in ds_list:
+    for ds in [in1, in2]:
         for s in stations(ds):
             if s not in all_stations:
                 all_stations.append(s)
     nsta = len(all_stations)
 
     # --- scalar/dim-independent variables come from the first file (identical) ---
-    in1 = ds_list[0]
     for v in ["lon", "lat", "region", "region_ftn", "emismon", "emismon_calendar"]:
         merged[v] = in1[v]
 
@@ -1108,9 +1129,18 @@ def subcmd_concat_obsjacobian(args):
             return v
 
         # plain numeric/string variables, compressed, no _FillValue issues
-        for v in ["lon", "lat", "obs", "iniconc", "station_lon", "station_lat", "station_alt"]:
-            add_var(v, (out[v].dims[-1],), out[v].values,
-                    dtype=out[v].dtype, fill_value=False)   # no _FillValue attribute, no NaN
+        var_list = ["lon", "lat", "region", "obstime", "obs", "iniconc",
+                    "station_id", "station", "station_lon", "station_lat", "station_alt",]
+        for v in var_list:
+            msg = f"...@{v}, dims/dtype = {(out[v].dims[-1],)} / {out[v].dtype}"
+            logger.debug(msg)
+            if out[v].dtype==object:
+                dtype = str
+            else:
+                dtype = out[v].dtype
+            dims = out[v].dims
+            add_var(v, dims, out[v].values,
+                    dtype=dtype, fill_value=False)   # no _FillValue attribute, no NaN
 
         # Fortran char variables: fixed char(nstrlen), no string1 anywhere
         def add_ftn(name, dims, strings, nstr):
@@ -1126,7 +1156,7 @@ def subcmd_concat_obsjacobian(args):
         add_ftn("station_id_ftn", ("nsta", "nstrlen"), all_stations, nstr)
 
         # remaining variables
-        rem_vars = ["obs_calendar", "emismon_calendar", "obs_jacobian",]
+        rem_vars = ["obs_calendar", "emismon", "emismon_calendar", "obs_jacobian",]
         for var in rem_vars:
             add_var(var, out[var].dims, out[var].values, dtype=out[var].dtype, complevel=complevel)
         #
@@ -1850,6 +1880,12 @@ sparser.add_argument('--descriptions',
                      nargs=2,
                      default=['file1','file2'],
                      help="""(short) descriptors for both input files (default: %(default)s).""")
+sparser.add_argument('--stations_file1',
+                     nargs='+',
+                     help="""restrict to selected stations in first file.""")
+sparser.add_argument('--stations_file2',
+                     nargs='+',
+                     help="""restrict to selected stations in second file.""")
 sparser.add_argument('--outdir',
                      type=Path,
                      help="""destination directory for all generated outputs.""")
