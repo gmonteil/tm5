@@ -4,7 +4,7 @@ build-backend = 'setuptools.build_meta'
 
 
 [project]
-name = "fitic"
+name = "tm5-fitic"
 version = '2026.99.100'
 authors = [
     {name = "Guillaume Monteil", email = "gmonteil@ik.me"},
